@@ -1,6 +1,14 @@
 spring:
   application:
     name: relaywatch
+  config:
+    import: "optional:file:./.env[.properties]"
+  datasource:
+    url: ${DB_URL}
+    username: ${POSTGRES_USER}
+    password: ${POSTGRES_PASSWORD}
+  flyway:
+    locations: classpath:db/migration
 
 management:
   endpoints:
