@@ -49,17 +49,61 @@ Keep the database running, then run:
 
 The application-context test connects to PostgreSQL and starts Flyway.
 
-## Check Flyway
+## Workspace schema and Flyway
 
-Flyway looks for SQL migrations in `src/main/resources/db/migration`. Name future files `V1__description.sql`, `V2__description.sql`, and so on. It records applied migrations in `flyway_schema_history`.
+Flyway applies `src/main/resources/db/migration/V1__create_workspace_schema.sql` when the application or tests start. It records version `1` in `flyway_schema_history`. Name later migrations `V2__description.sql`, `V3__description.sql`, and so on.
 
-This setup contains no SQL migrations yet, so a `No migrations found` log message is expected. After running the application or tests, you can check that Flyway created its history table:
+`app_users` stores individual accounts, `organizations` stores workspaces, and `organization_members` links users to the organizations they belong to. A separate membership table allows one user to belong to multiple organizations. IDs are UUIDs, and timestamps use PostgreSQL `TIMESTAMPTZ`.
+
+The database rejects blank names, emails containing whitespace, emails that differ only by case, duplicate memberships, missing user or organization references, and roles other than `OWNER` or `MEMBER`. Organization names are not globally unique. The unique membership constraint supports lookups by user; a separate index supports lookups by organization.
+
+Both membership foreign keys use `ON DELETE RESTRICT`: a referenced user or organization cannot be deleted until its memberships are handled explicitly. The `updated_at` default applies on insert; future application code must set it on updates. Registration will later create a personal workspace and `OWNER` membership in one transaction. The database cannot guarantee that every organization retains an `OWNER`; future application logic must enforce that rule, including when memberships are removed.
+
+### Verify locally
+
+With the Compose database healthy, use a new PowerShell terminal to create a separate test database. These commands use the username and port from `.env.example`; adjust them if your setup differs.
 
 ```powershell
-docker compose exec postgres psql -U relaywatch -d relaywatch -c "SELECT to_regclass('public.flyway_schema_history');"
+$verifyDb = 'relaywatch_schema_verify_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+docker compose exec postgres createdb -U relaywatch $verifyDb
+$env:DB_URL = "jdbc:postgresql://127.0.0.1:5433/$verifyDb"
+.\mvnw.cmd test
+docker compose exec postgres psql -U relaywatch -d $verifyDb -c "SELECT version, description, success FROM flyway_schema_history;"
+docker compose exec postgres psql -U relaywatch -d $verifyDb -c '\d app_users'
+docker compose exec postgres psql -U relaywatch -d $verifyDb -c '\d organizations'
+docker compose exec postgres psql -U relaywatch -d $verifyDb -c '\d organization_members'
 ```
 
-The result should contain `flyway_schema_history`.
+The test should pass, Flyway history should show successful version `1`, and `\d` should show the tables, indexes, and constraints. To check rejected values, open `psql`:
+
+```powershell
+docker compose exec postgres psql -U relaywatch -d $verifyDb
+```
+
+Run these SQL statements one at a time. The first four create test data; each remaining statement should fail with a constraint error:
+
+```sql
+INSERT INTO app_users (id, email, display_name) VALUES ('11111111-1111-1111-1111-111111111111', 'Case@Test.example', 'Test User');
+INSERT INTO organizations (id, name) VALUES ('22222222-2222-2222-2222-222222222222', 'Test Org');
+INSERT INTO organizations (id, name) VALUES ('33333333-3333-3333-3333-333333333333', 'Test Org');
+INSERT INTO organization_members (user_id, organization_id, role) VALUES ('11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222', 'OWNER');
+
+INSERT INTO app_users (email, display_name) VALUES ('case@test.example', 'Duplicate');
+INSERT INTO organization_members (user_id, organization_id, role) VALUES ('11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222', 'MEMBER');
+INSERT INTO organization_members (user_id, organization_id, role) VALUES ('44444444-4444-4444-4444-444444444444', '22222222-2222-2222-2222-222222222222', 'OWNER');
+INSERT INTO organization_members (user_id, organization_id, role) VALUES ('11111111-1111-1111-1111-111111111111', '55555555-5555-5555-5555-555555555555', 'OWNER');
+INSERT INTO organization_members (user_id, organization_id, role) VALUES ('11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333', 'ADMIN');
+DELETE FROM organizations WHERE id = '22222222-2222-2222-2222-222222222222';
+```
+
+Type `\q` to leave `psql`, then remove the temporary database:
+
+```powershell
+Remove-Item Env:DB_URL
+docker compose exec postgres dropdb -U relaywatch $verifyDb
+```
+
+The existing application-context test checks startup and migration. Registration and the “at least one OWNER” rule remain for later work.
 
 ## Check health
 
