@@ -51,13 +51,17 @@ The application-context test connects to PostgreSQL and starts Flyway.
 
 ## Workspace schema and Flyway
 
-Flyway applies `src/main/resources/db/migration/V1__create_workspace_schema.sql` when the application or tests start. It records version `1` in `flyway_schema_history`. Name later migrations `V2__description.sql`, `V3__description.sql`, and so on.
+Flyway applies `V1__create_workspace_schema.sql` and then `V2__add_local_auth_schema.sql` from `src/main/resources/db/migration` when the application or tests start. It records versions `1` and `2` in `flyway_schema_history`. Name later migrations `V3__description.sql`, `V4__description.sql`, and so on.
 
 `app_users` stores individual accounts, `organizations` stores workspaces, and `organization_members` links users to the organizations they belong to. A separate membership table allows one user to belong to multiple organizations. IDs are UUIDs, and timestamps use PostgreSQL `TIMESTAMPTZ`.
 
 The database rejects blank names, emails containing whitespace, emails that differ only by case, duplicate memberships, missing user or organization references, and roles other than `OWNER` or `MEMBER`. Organization names are not globally unique. The unique membership constraint supports lookups by user; a separate index supports lookups by organization.
 
 Both membership foreign keys use `ON DELETE RESTRICT`: a referenced user or organization cannot be deleted until its memberships are handled explicitly. The `updated_at` default applies on insert; future application code must set it on updates. Registration will later create a personal workspace and `OWNER` membership in one transaction. The database cannot guarantee that every organization retains an `OWNER`; future application logic must enforce that rule, including when memberships are removed.
+
+V2 adds nullable `app_users.email_verified_at`. `NULL` means the email has not been verified; a timestamp records when verification occurred. `user_password_credentials.user_id` is both a primary key and a foreign key to `app_users.id`. This permits at most one local-password credential per user, while allowing a future OAuth-only user to have none. `ON DELETE RESTRICT` requires the credential to be handled before its user is deleted.
+
+`password_hash` is intended to contain a secure hash, never a plaintext password. The database rejects blank values but cannot prove that a value is a hash. Future application code must hash passwords before saving them, update `password_updated_at` when passwords change, and manage email verification, password resets, and sessions.
 
 ### Verify locally
 
@@ -72,9 +76,10 @@ docker compose exec postgres psql -U relaywatch -d $verifyDb -c "SELECT version,
 docker compose exec postgres psql -U relaywatch -d $verifyDb -c '\d app_users'
 docker compose exec postgres psql -U relaywatch -d $verifyDb -c '\d organizations'
 docker compose exec postgres psql -U relaywatch -d $verifyDb -c '\d organization_members'
+docker compose exec postgres psql -U relaywatch -d $verifyDb -c '\d user_password_credentials'
 ```
 
-The test should pass, Flyway history should show successful version `1`, and `\d` should show the tables, indexes, and constraints. To check rejected values, open `psql`:
+The test should pass, Flyway history should show successful versions `1` and `2`, and `\d` should show the tables, indexes, and constraints. To check rejected values, open `psql`:
 
 ```powershell
 docker compose exec postgres psql -U relaywatch -d $verifyDb
